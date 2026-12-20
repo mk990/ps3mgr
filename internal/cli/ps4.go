@@ -55,7 +55,7 @@ PS3MGR_PS4_ADVERTISE_URL must be reachable by the PS4 for installs.
 
 func (r Runner) ps4Pull(ctx context.Context, application *app.Service, args []string) error {
 	set := newFlagSet("ps4 pull", r.Err)
-	ip := set.String("ip", "", "PS4 IPv4 address (FTP port 2121)")
+	ip := set.String("ip", "", "PS4 IPv4 address")
 	stopOnError := set.Bool("stop-on-error", false, "cancel remaining jobs after a failure")
 	asJSON := set.Bool("json", false, "print queued transfers as JSON")
 	if err := set.Parse(args); err != nil {
@@ -71,7 +71,7 @@ func (r Runner) ps4Pull(ctx context.Context, application *app.Service, args []st
 	if *asJSON {
 		return r.printValue(items, true)
 	}
-	fmt.Fprintf(r.Out, "Queued %d PS4 pull(s) from %s:2121 into %s.\n", len(items), *ip, application.Config.PS4GameDir)
+	fmt.Fprintf(r.Out, "Queued %d PS4 pull(s) from %s into %s.\n", len(items), *ip, application.Config.PS4GameDir)
 	return nil
 }
 

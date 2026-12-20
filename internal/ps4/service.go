@@ -21,16 +21,17 @@ import (
 // Service owns PS4 library, Remote Package Installer console, content server,
 // and queue state. It is independent from every FTP and OPL worker.
 type Service struct {
-	GameDir string
-	Library Library
-	RPI     *RPIClient
-	FTP     *ps3ftp.Service
-	Pulls   *transfers.Manager
-	Content *ContentServer
-	Scanner *scanner.Scanner
-	Queue   *Queue
-	Covers  *CoverCache
-	events  Publisher
+	GameDir  string
+	Library  Library
+	RPI      *RPIClient
+	FTP      *ps3ftp.Service
+	httpPull *httpPull
+	Pulls    *transfers.Manager
+	Content  *ContentServer
+	Scanner  *scanner.Scanner
+	Queue    *Queue
+	Covers   *CoverCache
+	events   Publisher
 
 	mu       sync.RWMutex
 	local    []Package
@@ -38,10 +39,25 @@ type Service struct {
 }
 
 type pullDownloader struct {
-	ftp *ps3ftp.Service
+	ftp  *ps3ftp.Service
+	http *httpPull
 }
 
 func (d pullDownloader) DownloadGame(ctx context.Context, ip string, game domain.Game, localRoot string, progress func(ps3ftp.Progress)) error {
+	if d.http != nil && path.Clean(game.RemotePath) == path.Join("/user/app", game.ID) {
+		catalog, err := d.http.catalog(ctx, ip)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		title, ok := catalog[game.ID]
+		if !ok {
+			return fmt.Errorf("game %s is missing from the PS4 HTTP catalog", game.ID)
+		}
+		return d.downloadSharedGame(ctx, ip, game, title, localRoot, progress)
+	}
 	baseName := ps4DownloadName(game)
 	basePath := game.RemotePath
 	if names, err := d.ftp.Names(ctx, ip, game.RemotePath); err == nil {
@@ -106,6 +122,25 @@ func (d pullDownloader) DownloadGame(ctx context.Context, ip string, game domain
 	return nil
 }
 
+func (d pullDownloader) downloadSharedGame(ctx context.Context, ip string, game domain.Game, title sharedTitle, localRoot string, progress func(ps3ftp.Progress)) error {
+	baseName := ps4DownloadName(game)
+	prefix := "/" + game.ID
+	if err := d.http.download(ctx, ip, prefix, filepath.Join(localRoot, baseName+".pkg"), progress); err != nil {
+		return err
+	}
+	for index, name := range title.patches {
+		if err := d.http.download(ctx, ip, prefix+"/patch/"+name, filepath.Join(localRoot, patchDownloadName(baseName, index)), progress); err != nil {
+			return err
+		}
+	}
+	for index, name := range title.dlc {
+		if err := d.http.download(ctx, ip, prefix+"/dlc/"+name, filepath.Join(localRoot, dlcDownloadName(baseName, index)), progress); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ps4DownloadName(game domain.Game) string {
 	titleID := strings.ToUpper(titleIDPattern.FindString(game.ID))
 	if titleID == "" {
@@ -131,7 +166,11 @@ func orderedPKGNames(names []string) []string {
 		if iPrimary != jPrimary {
 			return iPrimary
 		}
-		return strings.ToLower(packages[i]) < strings.ToLower(packages[j])
+		a, b := strings.ToLower(packages[i]), strings.ToLower(packages[j])
+		if a == b {
+			return packages[i] < packages[j]
+		}
+		return a < b
 	})
 	return packages
 }
@@ -151,18 +190,25 @@ func dlcDownloadName(baseName string, index int) string {
 }
 
 func (s *Service) RemoteGames(ctx context.Context, ip string) ([]domain.Game, error) {
-	remoteRoot := s.FTP.RemoteRoot
-	names, err := s.FTP.Names(ctx, ip, remoteRoot)
-	if err != nil && path.Clean(remoteRoot) != "/user/app" {
-		// Older releases defaulted this setting to /data/games, which is a
-		// staging location rather than the PS4's installed application tree.
-		// Preserve explicit/custom roots when they work, but recover cleanly
-		// from the legacy default on a normal GoldHEN filesystem.
-		remoteRoot = "/user/app"
-		names, err = s.FTP.Names(ctx, ip, remoteRoot)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("list remote PS4 games in %s: %w", remoteRoot, err)
+	remoteRoot := "/user/app"
+	var names []string
+	if s.httpPull != nil && (s.FTP == nil || s.FTP.RemoteRoot == "" || path.Clean(s.FTP.RemoteRoot) == "/user/app") {
+		shared, err := s.httpPull.catalog(ctx, ip)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			return nil, err
+		}
+		for id := range shared {
+			names = append(names, id)
+		}
+	} else {
+		var err error
+		remoteRoot, names, err = s.remoteFTPGames(ctx, ip)
+		if err != nil {
+			return nil, err
+		}
 	}
 	s.mu.RLock()
 	local := copyPackages(s.local)
@@ -187,6 +233,23 @@ func (s *Service) RemoteGames(ctx context.Context, ip string) ([]domain.Game, er
 	}
 	sort.Slice(items, func(i, j int) bool { return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title) })
 	return items, nil
+}
+
+func (s *Service) remoteFTPGames(ctx context.Context, ip string) (string, []string, error) {
+	remoteRoot := s.FTP.RemoteRoot
+	names, err := s.FTP.Names(ctx, ip, remoteRoot)
+	if err != nil && path.Clean(remoteRoot) != "/user/app" {
+		// Older releases defaulted this setting to /data/games, which is a
+		// staging location rather than the PS4's installed application tree.
+		// Preserve explicit/custom roots when they work, but recover cleanly
+		// from the legacy default on a normal GoldHEN filesystem.
+		remoteRoot = "/user/app"
+		names, err = s.FTP.Names(ctx, ip, remoteRoot)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("list remote PS4 games in %s: %w", remoteRoot, err)
+	}
+	return remoteRoot, names, nil
 }
 
 func (s *Service) EnqueuePull(ctx context.Context, consoleIP string, gameIDs []string, stopOnError bool) ([]domain.Transfer, error) {
@@ -233,8 +296,9 @@ func NewService(gameDir, remoteGameDir, listen, advertiseURL string, rpiPort, wo
 	// Reconciliation may block on an unreachable console (up to the RPI
 	// request timeout per orphaned task), so it runs off the startup path.
 	go queue.ReconcileOrphanedTasks(context.Background())
+	httpPull := newHTTPPull(rpiPort, requestTimeout)
 	service := &Service{
-		GameDir: gameDir, RPI: client, FTP: ftpService, Pulls: transfers.NewDownload(pullDownloader{ftp: ftpService}, events, gameDir, domain.PlatformPS4), Content: content, Covers: covers, events: events,
+		GameDir: gameDir, RPI: client, FTP: ftpService, httpPull: httpPull, Pulls: transfers.NewDownload(pullDownloader{ftp: ftpService, http: httpPull}, events, gameDir, domain.PlatformPS4), Content: content, Covers: covers, events: events,
 		Scanner:  &scanner.Scanner{Detector: client, Workers: workers, Timeout: scanTimeout, DetectionTimeout: requestTimeout, Port: fmt.Sprint(rpiPort)},
 		Queue:    queue,
 		consoles: make(map[string]domain.Console),

@@ -217,8 +217,8 @@ Game arguments accepted by `install` can be an exact title, title ID, or the sta
 | `PS3MGR_PS2_COVER_DOWNLOAD` | `true` | Download only missing known-serial covers and cache them locally |
 | `PS3MGR_PS2_FPKG_EMULATOR` | `./PS22PS4-GUI/bin/emulators/JakV2.pkg` (`/data/JakV2.pkg` in Docker) | User-supplied PS2 Classics emulator fake PKG used as the conversion template |
 | `PS3MGR_PS4_GAME_DIR` | `./ps4-games` | Recursive local PS4 `.pkg` library |
-| `PS3MGR_PS4_REMOTE_GAME_DIR` | `/user/app` | PS4 FTP (port 2121) installed application directory used by `ps4 pull` |
-| `PS3MGR_PS4_RPI_PORT` | `12800` | Remote Package Installer API port on the PS4; OpenOrbis builds of RPI listen on `12801` |
+| `PS3MGR_PS4_REMOTE_GAME_DIR` | `/user/app` | Installed game directory for `ps4 pull`. The default uses RPI over HTTP. Custom directories use FTP. |
+| `PS3MGR_PS4_RPI_PORT` | `12800` | Console port used for the RPI API and HTTP package pulls |
 | `PS3MGR_PS4_PKG_LISTEN` | `0.0.0.0:8081` | Local HTTP listener used to stream PKGs to the PS4 |
 | `PS3MGR_PS4_ADVERTISE_URL` | empty | Required for installs; HTTP URL with the manager host's LAN IP and package port |
 | `PS3MGR_PS4_RPI_TIMEOUT` | `15s` | Timeout for Remote Package Installer API calls |
@@ -283,13 +283,25 @@ The writable cache directory must be accessible to the image's non-root UID `655
 
 PS4 installation does not upload the package to the console. The manager starts a concurrent HTTP range server, creates an unguessable temporary URL for each selected part, and tells RPI to download those URLs. URLs are revoked after completion or failure and can only resolve files inside `PS3MGR_PS4_GAME_DIR`. The PS4 queue processes one package group at a time and runs independently from the PS2, PS3, and PS5 workers.
 
-The console must be running a Remote Package Installer. flatZ's original build listens on `12800`; the OpenOrbis ports of it (installable as a homebrew PKG instead of being sent as a payload, and fixing package paths that contain spaces or non-ASCII characters) listen on `12801`. Set `PS3MGR_PS4_RPI_PORT` to match. Detection probes the installer API itself rather than trusting an open port, so a wrong port is reported as "not a PS4 Remote Package Installer" rather than failing later during an install. Only one installer may run on the console at a time; a second one fails to bind and the console must be restarted.
+The console must be running a Remote Package Installer. flatZ's original build and PS4RPI listen on `12800`. Some other ports use `12801`. Set `PS3MGR_PS4_RPI_PORT` to match. Detection probes the installer API itself rather than trusting an open port, so a wrong port is reported as "not a PS4 Remote Package Installer" rather than failing later during an install. Only one installer may run on the console at a time; a second one fails to bind and the console must be restarted.
 
 A running install can be paused and resumed per job from `/ps4-queue`. The task keeps its registration and the bytes already transferred on the console, so a resume continues the download instead of restarting it. This is separate from the queue-wide pause, which only holds back jobs that have not started yet. An install task also outlives the manager process: when a job starts, the console is asked whether it already holds a task for that content ID, and an existing one is adopted, preserving its progress instead of colliding with it.
 
 `PS3MGR_PS4_PKG_LISTEN` is where the manager binds locally. `PS3MGR_PS4_ADVERTISE_URL` is the address sent to the PS4. For example, with a manager host at `192.168.1.20`, use `0.0.0.0:8081` for the listener and `http://192.168.1.20:8081` for the advertised URL. Allow TCP 8081 through the host firewall and publish that port from Docker. No external CDN, JavaScript, CSS, or image resource is used by the web panel.
 
-PS4 pulls use FTP port 2121. Installed base applications are normally discovered below `/user/app`; if a legacy configuration still points at an unavailable directory, discovery falls back to `/user/app`. Each selected `app.pkg` is copied directly into the local PS4 library as `<title> - <CUSA>.pkg`, without a containing game directory. Update packages found below `/user/patch/<CUSA>` are saved beside it as `<title> - <CUSA>.patch.pkg`, followed by `.patch01.pkg`, `.patch02.pkg`, and so on when more than one update PKG exists. DLC packages found at `/user/addcont/<CUSA>/*/ac.pkg` are saved as `<title> - <CUSA>.DLC.pkg`, then `.DLC01.pkg`, `.DLC02.pkg`, and so on.
+For the standard `/user/app` library, PS4 pulls use RPI's HTTP server on
+the configured RPI port (12800 by default). RPI 1.20 discovers installed CUSA
+games automatically. An existing `/data/rpi-downloads.txt` restricts the catalog
+to the title IDs listed in the file. HTTP pulls copy the base game, patches, and DLC. An
+interrupted package gets up to two automatic retries and resumes from the
+partial file while the source ETag matches. When you retry the whole pull,
+completed HTTP packages with a matching local file, source ETag, and size
+are reused. Older downloads without a completion record are downloaded once
+before they can be reused.
+If the HTTP catalog is unavailable, the manager reports the HTTP error. A
+custom FTP game directory continues to use FTP.
+
+Each selected `app.pkg` is copied directly into the local PS4 library as `<title> - <CUSA>.pkg`, without a containing game directory. Update packages found below `/user/patch/<CUSA>` are saved beside it as `<title> - <CUSA>.patch.pkg`, followed by `.patch01.pkg`, `.patch02.pkg`, and so on when more than one update PKG exists. DLC packages found at `/user/addcont/<CUSA>/*/ac.pkg` are saved as `<title> - <CUSA>.DLC.pkg`, then `.DLC01.pkg`, `.DLC02.pkg`, and so on.
 
 ## PS2 / Open PS2 Loader behavior
 
