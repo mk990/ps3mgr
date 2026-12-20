@@ -10,6 +10,10 @@ import (
 )
 
 func (s *Server) ps5Games(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("cached") == "1" {
+		writeJSON(w, http.StatusOK, s.app.PS5.CachedLocalGames())
+		return
+	}
 	items, err := s.app.PS5.LocalGames(r.Context(), "")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -50,6 +54,12 @@ func (s *Server) ps5Convert(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ps5Icon(w http.ResponseWriter, r *http.Request) {
+	if data := s.app.PS5.ImageIcon(r.Context(), r.PathValue("id")); data != nil {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.Write(data)
+		return
+	}
 	icon, ok := s.app.PS5.LocalIcon(r.PathValue("id"))
 	if !ok {
 		http.NotFound(w, r)

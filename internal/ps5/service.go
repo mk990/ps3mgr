@@ -89,6 +89,30 @@ func (s *Service) CachedLocalGames() []domain.Game {
 	return copyGames(s.local)
 }
 
+func (s *Service) ImageIcon(ctx context.Context, libraryID string) []byte {
+	s.mu.RLock()
+	var image, format string
+	for _, game := range s.local {
+		if game.LibraryID == libraryID && isGameImage(game.Format) {
+			image, format = game.LocalPath, game.Format
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if image == "" {
+		return nil
+	}
+	relative, err := filepath.Rel(s.GameDir, image)
+	if err != nil {
+		return nil
+	}
+	path, err := resolveLibraryFile(s.GameDir, relative, []string{"." + format})
+	if err != nil {
+		return nil
+	}
+	return readImageCard(ctx, path, format, true).icon
+}
+
 func (s *Service) LocalIcon(publicID string) (string, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

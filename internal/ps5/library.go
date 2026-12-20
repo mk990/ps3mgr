@@ -76,11 +76,6 @@ func (Library) Scan(ctx context.Context, root string) ([]domain.Game, error) {
 			ID: id, Title: title, Format: format, LocalPath: path, Size: fileInfo.Size(),
 			State: domain.StateNotInstalled,
 		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		game.IconURL = imageAvatarURL(ctx, root, relative)
 		result = append(result, game)
 		return nil
 	})
@@ -109,24 +104,38 @@ func (Library) Scan(ctx context.Context, root string) ([]domain.Game, error) {
 		if game.Format == "folder" {
 			continue
 		}
-		if source, ok := folders[strings.TrimSuffix(game.LocalPath, filepath.Ext(game.LocalPath))]; ok {
-			game.Title, game.ID = source.Title, source.ID
+		relative, err := filepath.Rel(root, game.LocalPath)
+		if err != nil {
+			return nil, err
+		}
+		var meta paramMetadata
+		if game.Format == "pkg" {
+			game.IconURL = avatarURL(ctx, root, relative, false)
+			if source, ok := folders[strings.TrimSuffix(game.LocalPath, filepath.Ext(game.LocalPath))]; ok {
+				game.Title, game.ID = source.Title, source.ID
+				game.IconURL = fallbackString(game.IconURL, source.IconURL)
+			}
+			meta = packageMetadata(ctx, root, relative, game.Size)
+		} else {
+			if path, err := resolveLibraryFile(root, relative, []string{"." + game.Format}); err == nil {
+				card := readImageCard(ctx, path, game.Format, false)
+				meta = card.paramMetadata
+				if card.hasIcon {
+					game.IconURL = "/api/ps5/games/" + game.LibraryID + "/icon"
+				}
+			}
 			if game.IconURL == "" {
-				game.IconURL = source.IconURL
+				game.IconURL = imageAvatarURL(ctx, root, relative)
 			}
 		}
-		if game.Format == "pkg" {
-			relative, err := filepath.Rel(root, game.LocalPath)
-			if err != nil {
-				return nil, err
-			}
-			meta := packageMetadata(ctx, root, relative, game.Size)
-			game.ID = fallbackString(meta.ID, game.ID)
-			game.Title = fallbackString(meta.Title, game.Title)
-			game.Version = meta.Version
-			if meta.ContentID != "" {
-				game.Region = strings.ToUpper(meta.ContentID[:2])
-			}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		game.ID = fallbackString(meta.ID, fallbackString(titleID(meta.ContentID), game.ID))
+		game.Title = fallbackString(meta.Title, game.Title)
+		game.Version = meta.Version
+		if id := contentIDPattern.FindString(meta.ContentID); id != "" {
+			game.Region = strings.ToUpper(id[:2])
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool { return strings.ToLower(result[i].Title) < strings.ToLower(result[j].Title) })

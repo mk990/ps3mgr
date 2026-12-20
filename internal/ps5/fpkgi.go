@@ -138,6 +138,10 @@ func packageMetadata(ctx context.Context, root, relative string, size int64) par
 }
 
 func imageAvatarURL(ctx context.Context, root, relative string) string {
+	return avatarURL(ctx, root, relative, true)
+}
+
+func avatarURL(ctx context.Context, root, relative string, validateIcon bool) string {
 	stem := strings.TrimSuffix(relative, filepath.Ext(relative))
 	for _, ext := range coverExtensions {
 		for _, candidate := range []string{stem + ext, stem + strings.ToUpper(ext)} {
@@ -171,7 +175,11 @@ func imageAvatarURL(ctx context.Context, root, relative string) string {
 	if err != nil {
 		return ""
 	}
-	if _, _, err := pkgicon.Find(ctx, file, info.Size()); err != nil {
+	if validateIcon {
+		if _, _, err := pkgicon.Find(ctx, file, info.Size()); err != nil {
+			return ""
+		}
+	} else if !pkgicon.HasIcon(ctx, file, info.Size()) {
 		return ""
 	}
 	return fpkgiURL("icons", relative)

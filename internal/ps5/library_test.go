@@ -151,3 +151,32 @@ func TestScanListsSymlinkedImages(t *testing.T) {
 		t.Fatalf("symlinked image not listed: %#v", result)
 	}
 }
+
+func TestUnreadableImageNeverBorrowsFolderCard(t *testing.T) {
+	for _, format := range []string{"ffpfsc", "exfat", "ffpfs", "ffpkg"} {
+		t.Run(format, func(t *testing.T) {
+			root, source := conversionFolder(t)
+			for path, data := range map[string]string{
+				source + "." + format:                         "PFSC" + strings.Repeat("\x00", 64),
+				filepath.Join(source, "sce_sys", "icon0.png"): "unrelated cover",
+			} {
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			games, err := (Library{}).Scan(context.Background(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, game := range games {
+				if game.Format == format {
+					if game.Title != filepath.Base(source) || game.ID != "" || game.IconURL != "" {
+						t.Fatalf("unexpected folder data: %+v", game)
+					}
+					return
+				}
+			}
+			t.Fatal("missing image")
+		})
+	}
+}

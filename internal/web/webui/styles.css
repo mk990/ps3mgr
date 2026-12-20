@@ -358,6 +358,25 @@ h3 { margin-bottom: 0; font-size: 18px; }
 .status.failed { color: var(--red); }
 .status.unknown { color: #56637a; }
 
+.ps5-group { display: flex; flex-direction: column; }
+.ps5-group::after { pointer-events: none; }
+.ps5-game-card { flex: 1; min-width: 0; }
+.ps5-game-card:focus-visible { outline: 3px solid #9bb6ff; outline-offset: -3px; }
+.ps5-game-card .cover { position: relative; }
+.ps5-game-card .cover img { position: absolute; inset: 0; opacity: 0; }
+.ps5-game-card .cover img.ready { opacity: 1; }
+.ps5-format {
+  min-width: 0;
+  width: calc(100% - 20px);
+  margin: 0 10px 10px;
+  padding: 0 6px;
+  color: var(--text);
+  background: var(--panel2);
+  border: 1px solid #405275;
+  border-radius: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
 .ps4-game-grid { align-items: start; }
 .ps4-group-card { cursor: default; }
 .ps4-group-card .cover, .ps4-group-card .group-head { cursor: pointer; }

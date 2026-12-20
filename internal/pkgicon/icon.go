@@ -13,6 +13,13 @@ import (
 
 var ErrNotFound = errors.New("package entry not found")
 
+// HasIcon checks the package directory without reading artwork bytes.
+// Find validates the image when the browser requests it.
+func HasIcon(ctx context.Context, file io.ReaderAt, size int64) bool {
+	_, err := findEntry(ctx, file, size, 0x1200, 20<<20)
+	return err == nil
+}
+
 // Find returns a reader limited to the embedded image. PS5 FIH and LIH
 // wrappers store offsets relative to the inner CNT header.
 func Find(ctx context.Context, file io.ReaderAt, size int64) (*io.SectionReader, string, error) {

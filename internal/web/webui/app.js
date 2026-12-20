@@ -9,7 +9,7 @@ const viewPaths={dashboard:'/dashboard',ps2games:'/ps2-games',ps2usb:'/ps2-usb',
 function showView(name,push=true){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===name));document.querySelectorAll('.nav').forEach(v=>v.classList.toggle('active',v.dataset.view===name));$('pageTitle').textContent={dashboard:'Dashboard',ps2games:'PS2 Game Library',ps2usb:'PS2 USB Devices',ps2queue:'PS2 Transfer Queue',games:'PS3 Game Library',consoles:'PS3 Consoles',scan:'Network Scan',queue:'PS3 Transfer Queue',ps4games:'PS4 Package Library',ps4consoles:'PS4 Consoles',ps4scan:'PS4 Network Scan',ps4queue:'PS4 Install Queue',ps5games:'PS5 Game Library',ps5consoles:'PS5 Consoles',ps5scan:'PS5 Network Scan',ps5queue:'PS5 Queue'}[name];$('eyebrow').textContent={dashboard:'PLATFORM OVERVIEW',ps2games:'LOCAL ISO COLLECTION',ps2usb:'OPL USB TARGETS',ps2queue:'OPL / USB ACTIVITY',games:'LOCAL PS3 COLLECTION',consoles:'CONNECTED HARDWARE',scan:'DISCOVERY',queue:'FTP ACTIVITY',ps4games:'LOCAL PKG COLLECTION',ps4consoles:'REMOTE PACKAGE INSTALLER',ps4scan:'API 12800 DISCOVERY',ps4queue:'REMOTE PKG ACTIVITY',ps5games:'LOCAL PS5 COLLECTION',ps5consoles:'ETAHEN HARDWARE',ps5scan:'FTP 2121 DISCOVERY',ps5queue:'PS5 ACTIVITY'}[name];if(push&&viewPaths[name]&&location.pathname!==viewPaths[name])history.pushState({view:name},'',viewPaths[name])}
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',event=>{event.preventDefault();showView(button.dataset.view)}));window.addEventListener('popstate',()=>showView(pathViews[location.pathname]||'dashboard',false));showView(pathViews[location.pathname]||'dashboard',false);
 function toast(message,type=''){const el=document.createElement('div');el.className=`toast ${type}`;el.textContent=message;$('toasts').append(el);setTimeout(()=>el.remove(),4500)}
-function bindGameCards(selector,selectedGames,render){document.querySelectorAll(selector).forEach(card=>{const toggle=()=>{const id=card.dataset.game;selectedGames.has(id)?selectedGames.delete(id):selectedGames.add(id);render()};card.onclick=toggle;card.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();toggle()}}})}
+function bindGameCards(selector,selectedGames,render){document.querySelectorAll(selector).forEach(card=>{const toggle=()=>{const id=card.dataset.game;selectedGames.has(id)?selectedGames.delete(id):selectedGames.add(id);render(id)};card.onclick=toggle;card.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();toggle()}}})}
 async function loadPS2Games(){try{state.ps2Games=asArray(await api('/api/ps2/games'));$('statPS2Games').textContent=state.ps2Games.length;renderPS2Games()}catch(error){$('ps2GameGrid').innerHTML=`<div class="empty">${escapeHTML(error.message)}</div>`}}
 async function loadPS2CoverStatus(){const el=$('ps2CoverStatus');try{const status=await api('/api/ps2/covers/status'),path=escapeHTML(status.cache_dir||'covers/');if(!status.enabled){el.innerHTML=`<strong>Local cover cache:</strong> downloads are disabled. Existing images are read from <code>${path}</code>.`;return}if(status.error){el.innerHTML=`<strong>Cover cache unavailable:</strong> <code>${path}</code><br><span class="status failed">${escapeHTML(status.error)}</span>`;return}el.innerHTML=`<strong>Local cover cache ready:</strong> <code>${path}</code> inside the container · ${status.images||0} cached image${status.images===1?'':'s'}. Missing known serials are downloaded once and then served offline.`}catch(error){el.innerHTML=`<strong>Cover cache status failed:</strong> <span class="status failed">${escapeHTML(error.message)}</span>`}}
 async function loadPS2FPKGStatus(){const el=$('ps2FPKGStatus');try{const status=await api('/api/ps2/fpkg/status');state.ps2FPKGStatus=status;el.innerHTML=status.ready?`<strong>PS4 FPKG converter ready:</strong> output goes to <code>${escapeHTML(status.output_dir)}</code>. Conversion runs in-process with the built-in PS4 package writer; no external tools are required.`:`<strong>PS4 FPKG converter unavailable:</strong> <span class="status failed">${escapeHTML(status.message||'configuration is incomplete')}</span>`;renderPS2Selection()}catch(error){state.ps2FPKGStatus={ready:false};el.innerHTML=`<strong>FPKG status failed:</strong> <span class="status failed">${escapeHTML(error.message)}</span>`;renderPS2Selection()}}
@@ -173,8 +173,70 @@ function renderPS4Queue(){
   });
 }
 $('pausePS4Queue').onclick=()=>api('/api/ps4/queue/pause',{method:'POST'}).then(()=>toast('PS4 queue paused after the active package')).catch(error=>toast(error.message,'error'));$('resumePS4Queue').onclick=()=>api('/api/ps4/queue/resume',{method:'POST'}).then(()=>toast('PS4 queue resumed','success')).catch(error=>toast(error.message,'error'));$('clearPS4Queue').onclick=()=>api('/api/ps4/queue/completed',{method:'DELETE'}).then(loadPS4Queue).catch(error=>toast(error.message,'error'));
-async function loadPS5Games(){try{state.ps5Games=asArray(await api('/api/ps5/games'));$('statPS5Games').textContent=state.ps5Games.length;renderPS5Games()}catch(error){$('ps5GameGrid').innerHTML=`<div class="empty">${escapeHTML(error.message)}</div>`;toast(error.message,'error')}}
-function displayedPS5Games(){const q=state.ps5Search.toLowerCase();return state.ps5Games.filter(g=>{const matches=!q||g.title.toLowerCase().includes(q)||(g.id||'').toLowerCase().includes(q);if(!matches)return false;if(state.ps5Filter==='installed')return g.installed;if(state.ps5Filter==='missing')return !g.installed&&g.state!=='UNKNOWN';if(state.ps5Filter==='queued')return state.ps5Queue.some(t=>publicID(t.game)===publicID(g)&&!['COMPLETED','FAILED','CANCELLED'].includes(t.state));return true}).sort((a,b)=>state.ps5Sort==='size'?b.size-a.size:a.title.localeCompare(b.title))}
+let ps5LibraryRequest=0;
+const ps5Formats=new Map();
+let ps5Groups=[],ps5LibraryLoaded=false;
+function ps5GroupKey(game){
+  return game.id?'id:'+game.id.toUpperCase():'title:'+game.title.trim().toLowerCase();
+}
+function setPS5Games(items){
+  ps5LibraryLoaded=true;
+  state.ps5Games=asArray(items);
+  const groups=new Map();
+  for(const game of state.ps5Games){
+    const key=ps5GroupKey(game);
+    if(!groups.has(key))groups.set(key,{key,variants:[]});
+    groups.get(key).variants.push(game);
+  }
+  ps5Groups=[...groups.values()];
+  const selected=new Set();
+  for(const {key,variants} of ps5Groups){
+    const current=variants.find(g=>state.ps5Selected.has(publicID(g)));
+    if(current)selected.add(publicID(current));
+    if(!variants.some(g=>publicID(g)===ps5Formats.get(key)))ps5Formats.delete(key);
+  }
+  state.ps5Selected=selected;
+  $('statPS5Games').textContent=ps5Groups.length;
+  if(state.ps5Console)$('statPS5Installed').textContent=ps5Groups.filter(group=>group.variants.some(g=>g.installed)).length;
+  renderPS5Games();
+}
+async function loadPS5Games(){
+  const request=++ps5LibraryRequest;
+  try{
+    if(!ps5LibraryLoaded){
+      api('/api/ps5/games?cached=1').then(cached=>{
+        if(request===ps5LibraryRequest&&!ps5LibraryLoaded&&cached?.length)setPS5Games(cached);
+      }).catch(()=>{}); // The full scan below reports library errors.
+    }
+    const games=await api('/api/ps5/games');
+    if(request===ps5LibraryRequest)setPS5Games(games);
+  }catch(error){
+    if(request!==ps5LibraryRequest)return;
+    if(!state.ps5Games.length)$('ps5GameGrid').textContent=error.message;
+    toast(error.message,'error');
+  }
+}
+function displayedPS5Games(){
+  const q=state.ps5Search.trim().toLowerCase(),list=[];
+  for(const group of ps5Groups){
+    if(!group.variants.some(g=>!q||g.title.toLowerCase().includes(q)||(g.id||'').toLowerCase().includes(q)))continue;
+    const choices=group.variants.filter(g=>{
+      if(state.ps5Filter==='installed')return g.installed;
+      if(state.ps5Filter==='missing')return !g.installed&&g.state!=='UNKNOWN';
+      if(state.ps5Filter==='queued')return state.ps5Queue.some(t=>publicID(t.game)===publicID(g)&&!['COMPLETED','FAILED','CANCELLED'].includes(t.state));
+      return true;
+    });
+    if(!choices.length)continue;
+    const game=choices.find(g=>state.ps5Selected.has(publicID(g)))||choices.find(g=>publicID(g)===ps5Formats.get(group.key))||choices[0];
+    list.push({...group,choices,game});
+  }
+  return list.sort((a,b)=>state.ps5Sort==='size'?b.game.size-a.game.size:a.game.title.localeCompare(b.game.title));
+}
+function choosePS5Game(group,id,select){
+  ps5Formats.set(group.key,id);
+  for(const game of group.variants)state.ps5Selected.delete(publicID(game));
+  if(select)state.ps5Selected.add(id);
+}
 function ps5QueueState(game){
   const jobs=state.ps5Queue.filter(t=>publicID(t.game)===publicID(game)).sort((a,b)=>b.created_at.localeCompare(a.created_at));
   const item=jobs.find(t=>!['COMPLETED','FAILED','CANCELLED'].includes(t.state))||jobs[0];
@@ -182,7 +244,84 @@ function ps5QueueState(game){
   if(item)return item.state==='WAITING'?'QUEUED':item.state;
   return game.state||'NOT_INSTALLED';
 }
-function renderPS5Games(){const list=displayedPS5Games();$('ps5GameGrid').classList.toggle('empty',!list.length);$('ps5GameGrid').innerHTML=list.length?list.map(game=>{const id=publicID(game),selected=state.ps5Selected.has(id),status=ps5QueueState(game);return`<article class="game-card ps5-game-card ${selected?'selected':''}" role="button" tabindex="0" aria-pressed="${selected}" aria-label="${attr(`${selected?'Deselect':'Select'} ${game.title}`)}" data-game="${attr(id)}"><div class="cover">${game.icon_url?`<img loading="lazy" src="${attr(game.icon_url)}" alt="">`:`<span class="placeholder">PS5</span>`}</div><div class="game-body"><h3 class="game-title" title="${attr(game.title)}">${escapeHTML(game.title)}</h3><div class="game-meta"><span>${escapeHTML(game.id||'ID unknown')}</span><span>${formatBytes(game.size)}</span></div><div class="game-meta"><span>${game.format==='pkg' ? escapeHTML(['PKG',game.version].filter(Boolean).join(' · ')) : escapeHTML(game.format||'folder')}</span><span>${game.format==='pkg'?'DPIv2 :12800':'FTP :2121'}</span></div><span class="status ${status.toLowerCase()}">${labelState(status)}</span></div></article>`}).join(''):'No PS5 games match this view.';bindGameCards('.ps5-game-card',state.ps5Selected,renderPS5Games);renderPS5Selection()}
+function ps5FormatLabel(game){
+  const format={folder:'Folder',exfat:'exFAT'}[game.format]||game.format?.toUpperCase()||'Folder';
+  return [format,game.version].filter(Boolean).join(' · ');
+}
+function updatePS5Artwork(cover,game,variants){
+  const urls=[...new Set([game,...variants].map(g=>g.icon_url).filter(Boolean))];
+  const key=JSON.stringify(urls);
+  if(cover.dataset.art===key)return;
+  cover.dataset.art=key;
+  cover.querySelector('img')?.remove();
+  if(!urls.length)return;
+  const image=new Image();
+  image.alt='';
+  image.loading='lazy';
+  image.decoding='async';
+  image.onload=()=>image.classList.add('ready');
+  image.onerror=()=>{
+    if(urls.length)image.src=urls.shift();
+    else image.remove();
+  };
+  cover.append(image);
+  image.src=urls.shift();
+}
+function renderPS5Games(){
+  const grid=$('ps5GameGrid'),list=displayedPS5Games();
+  if(!ps5LibraryLoaded)return;
+  grid.classList.toggle('empty',!list.length);
+  if(!list.length){
+    grid.textContent='No PS5 games match this view.';
+    renderPS5Selection();
+    return;
+  }
+  // Keep the cover and format control mounted across queue progress updates.
+  const cards=new Map([...grid.querySelectorAll('article')].map(card=>[card.dataset.key,card]));
+  if(!cards.size)grid.replaceChildren();
+  list.forEach((group,index)=>{
+    const {key,game,variants,choices}=group,id=publicID(game),selected=state.ps5Selected.has(id);
+    let card=cards.get(key);
+    if(!card){
+      card=document.createElement('article');
+      card.className='game-card ps5-group';
+      card.dataset.key=key;
+      card.innerHTML=`<div class="ps5-game-card" role="button" tabindex="0"><div class="cover"><span class="placeholder">PS5</span></div><div class="game-body"></div></div><select class="ps5-format"></select>`;
+    }
+    cards.delete(key);
+    if(grid.children[index]!==card)grid.insertBefore(card,grid.children[index]||null);
+    const button=card.firstElementChild,picker=card.lastElementChild;
+    button.dataset.game=id;
+    button.setAttribute('aria-pressed',selected);
+    button.setAttribute('aria-label',`${selected?'Deselect':'Select'} ${game.title}, ${ps5FormatLabel(game)}`);
+    card.classList.toggle('selected',selected);
+    updatePS5Artwork(button.firstElementChild,game,variants);
+    const status=ps5QueueState(game);
+    const body=`<h3 class="game-title" title="${attr(game.title)}">${escapeHTML(game.title)}</h3>
+      <div class="game-meta"><span>${escapeHTML(game.id||'ID unknown')}</span><span>${formatBytes(game.size)}</span></div>
+      <div class="game-meta"><span>${choices.length>1?choices.length+' files':escapeHTML(ps5FormatLabel(game))}</span><span>${game.format==='pkg'?'DPIv2 :12800':'FTP :2121'}</span></div>
+      <span class="status ${status.toLowerCase()}">${labelState(status)}</span>`;
+    if(card.bodyHTML!==body){button.lastElementChild.innerHTML=body;card.bodyHTML=body}
+    picker.hidden=choices.length<2;
+    if(!picker.hidden){
+      picker.setAttribute('aria-label',`Format for ${game.title}`);
+      const options=choices.map(g=>`<option value="${attr(publicID(g))}">${escapeHTML(ps5FormatLabel(g))} · ${formatBytes(g.size)}</option>`).join('');
+      if(picker.optionsHTML!==options){picker.innerHTML=options;picker.optionsHTML=options}
+      picker.value=id;
+      picker.onchange=()=>{
+        choosePS5Game(group,picker.value,selected);
+        renderPS5Games();
+      };
+    }
+  });
+  cards.forEach(card=>card.remove());
+  bindGameCards('.ps5-game-card',state.ps5Selected,id=>{
+    const group=list.find(item=>publicID(item.game)===id);
+    choosePS5Game(group,id,state.ps5Selected.has(id));
+    renderPS5Games();
+  });
+  renderPS5Selection();
+}
 let submittingPS5Conversion=false;
 function selectedPS5Folders(){
   return state.ps5Games.filter(game=>game.format==='folder'&&state.ps5Selected.has(publicID(game)));
@@ -214,12 +353,26 @@ $('ps5ConvertForm').onsubmit=async event=>{
   }catch(error){toast(error.message,'error')}
   finally{submittingPS5Conversion=false;renderPS5Selection()}
 };
-$('ps5GameSearch').oninput=e=>{state.ps5Search=e.target.value;renderPS5Games()};$('ps5GameFilter').onchange=e=>{state.ps5Filter=e.target.value;renderPS5Games()};$('ps5GameSort').onchange=e=>{state.ps5Sort=e.target.value;renderPS5Games()};$('ps5SelectAll').onclick=()=>{displayedPS5Games().forEach(g=>state.ps5Selected.add(publicID(g)));renderPS5Games()};$('ps5SelectMissing').onclick=()=>{state.ps5Selected.clear();state.ps5Games.filter(g=>!g.installed&&g.state!=='UNKNOWN').forEach(g=>state.ps5Selected.add(publicID(g)));renderPS5Games()};$('ps5SelectNone').onclick=()=>{state.ps5Selected.clear();renderPS5Games()};
+$('ps5GameSearch').oninput=e=>{state.ps5Search=e.target.value;renderPS5Games()};$('ps5GameFilter').onchange=e=>{state.ps5Filter=e.target.value;renderPS5Games()};$('ps5GameSort').onchange=e=>{state.ps5Sort=e.target.value;renderPS5Games()};
+$('ps5SelectAll').onclick=()=>{
+  for(const group of displayedPS5Games())choosePS5Game(group,publicID(group.game),true);
+  renderPS5Games();
+};
+$('ps5SelectMissing').onclick=()=>{
+  const visible=displayedPS5Games();
+  state.ps5Selected.clear();
+  for(const group of visible){
+    const game=[group.game,...group.choices].find(g=>!g.installed&&g.state!=='UNKNOWN');
+    if(game)choosePS5Game(group,publicID(game),true);
+  }
+  renderPS5Games();
+};
+$('ps5SelectNone').onclick=()=>{state.ps5Selected.clear();renderPS5Games()};
 $('ps5InstallSelected').onclick=async()=>{try{const count=state.ps5Selected.size;await api('/api/ps5/queue',{method:'POST',body:JSON.stringify({console_id:state.ps5Console,game_ids:[...state.ps5Selected]})});state.ps5Selected.clear();await loadPS5Queue();renderPS5Games();toast(`${count} PS5 games queued`,'success');showView('ps5queue')}catch(error){toast(error.message,'error')}};
 async function loadPS5Consoles(){try{state.ps5Consoles=asArray(await api('/api/ps5/consoles'));$('statPS5Consoles').textContent=state.ps5Consoles.length;renderPS5Consoles()}catch(error){toast(error.message,'error')}}
 function renderPS5Consoles(){const el=$('ps5ConsoleGrid');el.classList.toggle('empty',!state.ps5Consoles.length);el.innerHTML=state.ps5Consoles.length?state.ps5Consoles.map(c=>`<article class="console-card ${state.ps5Console===c.id?'selected':''}"><p class="eyebrow">PLAYSTATION 5 / ETAHEN</p><h3>${escapeHTML(c.ip)}:${c.ftp_port||2121}</h3><p><span class="online">● FTP online</span> · ${c.game_count} games in ShadowMountPlus</p><div class="console-actions"><button class="button ${state.ps5Console===c.id?'ghost':'primary'} select-ps5-console" data-id="${attr(c.id)}">${state.ps5Console===c.id?'Selected':'Select console'}</button><button class="button ghost refresh-ps5-console" data-id="${attr(c.id)}">↻ Refresh games</button><button class="button ghost installed-ps5-console" data-id="${attr(c.id)}">View installed</button></div></article>`).join(''):'No PS5 consoles discovered yet.';document.querySelectorAll('.select-ps5-console').forEach(button=>button.onclick=()=>selectPS5Console(button.dataset.id));document.querySelectorAll('.refresh-ps5-console').forEach(button=>button.onclick=()=>refreshPS5Console(button.dataset.id,button));document.querySelectorAll('.installed-ps5-console').forEach(button=>button.onclick=()=>showInstalledGames('ps5',button.dataset.id))}
-async function selectPS5Console(id){state.ps5Console=id;renderPS5Consoles();renderPS5Selection();toast(`Loading ShadowMountPlus games from ${id}:2121…`);try{state.ps5Games=asArray(await api(`/api/ps5/compare/${encodeURIComponent(id)}`));$('statPS5Installed').textContent=state.ps5Games.filter(g=>g.installed).length;renderPS5Games();toast(`${id}:2121 selected`,'success');showView('ps5games')}catch(error){toast(error.message,'error')}}
-async function refreshPS5Console(id,button){const original=button?.textContent;if(button){button.disabled=true;button.textContent='Refreshing…'}try{const result=await api(`/api/ps5/consoles/${encodeURIComponent(id)}/rescan`,{method:'POST'});await loadPS5Consoles();if(state.ps5Console===id){state.ps5Games=asArray(result.games);$('statPS5Installed').textContent=state.ps5Games.filter(g=>g.installed).length;renderPS5Games()}toast(`${id}:2121 refreshed — ${result.console.game_count} games found`,'success')}catch(error){toast(error.message,'error')}finally{if(button){button.disabled=false;button.textContent=original}}}
+async function selectPS5Console(id){state.ps5Console=id;renderPS5Consoles();renderPS5Selection();toast(`Loading ShadowMountPlus games from ${id}:2121…`);try{const games=await api(`/api/ps5/compare/${encodeURIComponent(id)}`);if(id!==state.ps5Console)return;ps5LibraryRequest++;setPS5Games(games);toast(`${id}:2121 selected`,'success');showView('ps5games')}catch(error){toast(error.message,'error')}}
+async function refreshPS5Console(id,button){const original=button?.textContent;if(button){button.disabled=true;button.textContent='Refreshing…'}try{const result=await api(`/api/ps5/consoles/${encodeURIComponent(id)}/rescan`,{method:'POST'});await loadPS5Consoles();if(state.ps5Console===id){ps5LibraryRequest++;setPS5Games(result.games)}toast(`${id}:2121 refreshed — ${result.console.game_count} games found`,'success')}catch(error){toast(error.message,'error')}finally{if(button){button.disabled=false;button.textContent=original}}}
 $('ps5DirectForm').onsubmit=async event=>{event.preventDefault();const button=$('ps5DirectButton');button.disabled=true;button.textContent='Connecting…';try{const console=await api('/api/ps5/consoles',{method:'POST',body:JSON.stringify({ip:$('ps5DirectIP').value})});await loadPS5Consoles();toast(`${console.ip}:2121 added`,'success');await selectPS5Console(console.id)}catch(error){toast(error.message,'error')}finally{button.disabled=false;button.textContent='Add PS5 by IP'}};
 $('ps5ScanForm').onsubmit=async event=>{event.preventDefault();const button=$('ps5ScanButton');button.disabled=true;button.textContent='Scanning…';$('ps5ScanResult').textContent='Checking port 2121 and etaHEN filesystem markers…';try{const found=asArray(await api('/api/ps5/scan',{method:'POST',body:JSON.stringify({cidr:$('ps5CIDR').value})}));await loadPS5Consoles();$('ps5ScanResult').textContent=found.length?`Found ${found.length} PS5 console${found.length===1?'':'s'}.`:'No etaHEN PS5 found on port 2121.';if(found.length===1)await selectPS5Console(found[0].id)}catch(error){$('ps5ScanResult').textContent=error.message;toast(error.message,'error')}finally{button.disabled=false;button.textContent='Scan for PS5'}};
 const loadPS5Queue=singleflight(async()=>{try{state.ps5Queue=asArray(await api('/api/ps5/queue'));renderPS5Queue();renderPS5Games()}catch(error){toast(error.message,'error')}});
